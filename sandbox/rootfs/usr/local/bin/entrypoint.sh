@@ -10,7 +10,7 @@ die() { log "ERROR: $*"; exit 1; }
 
 WORKSPACE_USER=workspace
 APPS_DIR=/home/workspace/.dsh-sandbox/caddy/apps.d
-export DSH_PLUGIN_INDEX_URL=${DSH_PLUGIN_INDEX_URL:-git+https://github.com/wangchengxin666/dsh-dock.git?path=plugins/index.json}
+export DSH_PLUGIN_INDEX_URL=${DSH_PLUGIN_INDEX_URL:-git+https://github.com/wangchengxin666/dsh-dock.git?path=plugins%2Findex.json}
 
 # ---------------------------------------------------------------------------
 # Public URL & Trusted Hosts

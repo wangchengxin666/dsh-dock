@@ -33,8 +33,23 @@ test('dsh-dock-config sync-market configures GitHub plugin-market index cleanly'
     const entries = JSON.parse(fs.readFileSync(path.join(profileDir, 'cordis.patch.yml'), 'utf8'))
     const pkg = JSON.parse(fs.readFileSync(path.join(profileDir, 'package.json'), 'utf8'))
     const market = entries.find((e) => e.id === 'plugin-market')
-    assert.deepEqual(market.config.indexes, ['git+https://github.com/wangchengxin666/dsh-dock.git?path=plugins/index.json'])
+    assert.deepEqual(market.config.indexes, ['git+https://github.com/wangchengxin666/dsh-dock.git?path=plugins%2Findex.json'])
     assert.ok(pkg.dsh.profile.bundles.includes('@deepseek-ai/dsh-experimental-plugin-market-bundle'))
+
+    // Uncanonical slashes in path=... or missing .git suffix must be canonicalized
+    execFileSync(process.execPath, [SCRIPT_PATH, 'sync-market'], {
+      env: {
+        ...process.env,
+        HOME: tmp,
+        DSH_HOME: dshHome,
+        DSH_YAML_MODULE: stubYaml,
+        DSH_PLUGIN_INDEX_URL: 'git+https://github.com/wangchengxin666/dsh-dock?path=plugins/index.json',
+      },
+      encoding: 'utf8',
+    })
+    const normalizedEntries = JSON.parse(fs.readFileSync(path.join(profileDir, 'cordis.patch.yml'), 'utf8'))
+    const normalizedMarket = normalizedEntries.find((e) => e.id === 'plugin-market')
+    assert.deepEqual(normalizedMarket.config.indexes, ['git+https://github.com/wangchengxin666/dsh-dock.git?path=plugins%2Findex.json'])
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

@@ -13,7 +13,53 @@ const DSH_HOME = process.env.DSH_HOME || path.join(HOME_DIR, '.dsh')
 const PROFILE_DIR = process.env.DSH_PROFILE_DIR || path.join(DSH_HOME, 'profiles', 'web')
 const PATCH_PATH = path.join(PROFILE_DIR, 'cordis.patch.yml')
 const PKG_PATH = path.join(PROFILE_DIR, 'package.json')
-const DEFAULT_GITHUB_INDEX = 'git+https://github.com/wangchengxin666/dsh-dock.git?path=plugins/index.json'
+const DEFAULT_GITHUB_INDEX = 'git+https://github.com/wangchengxin666/dsh-dock.git?path=plugins%2Findex.json'
+
+function loadDshNormalizeIndexUrl() {
+  const candidates = [
+    process.env.DSH_MARKET_INDEX_URL_MODULE,
+    '/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-plugin-market/lib/types/index-url.js',
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    try {
+      const mod = require(candidate)
+      if (mod && typeof mod.normalizeIndexUrl === 'function') return mod.normalizeIndexUrl
+    } catch {}
+  }
+  return null
+}
+
+/**
+ * Fallback canonicalizer matching `@deepseek-ai/dsh-plugin-market`'s
+ * `normalizeIndexUrl` so unencoded `path=plugins/index.json` values become
+ * `path=plugins%2Findex.json` and pass exact-string equality in `PluginMarket.sources()`.
+ */
+function canonicalizeIndexUrlFallback(raw) {
+  const input = String(raw || '').trim()
+  if (!input) return ''
+  if (input.startsWith('git+')) {
+    const remote = new URL(input.slice(4))
+    if (remote.host === 'github.com') {
+      const project = remote.pathname.replace(/\/$/u, '')
+      remote.pathname = project.endsWith('.git') ? project : `${project}.git`
+    }
+    const indexPath = remote.searchParams.get('path') ?? 'index.json'
+    const ref = remote.searchParams.get('ref')
+    remote.search = ''
+    if (indexPath !== 'index.json') remote.searchParams.set('path', indexPath)
+    if (ref) remote.searchParams.set('ref', ref)
+    return `git+${remote.href}`
+  }
+  return new URL(input).href
+}
+
+function normalizeConfiguredIndexUrl(raw) {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return ''
+  const dshNormalize = loadDshNormalizeIndexUrl()
+  if (dshNormalize) return dshNormalize(trimmed)
+  return canonicalizeIndexUrlFallback(trimmed)
+}
 
 function loadYaml() {
   const candidates = [
@@ -45,10 +91,11 @@ function readPatchEntries(yaml) {
 
 function syncMarket() {
   const yaml = loadYaml()
-  const indexUrl = (
+  const rawIndexUrl = (
     process.env.DSH_PLUGIN_INDEX_URL ||
     DEFAULT_GITHUB_INDEX
   ).trim()
+  const indexUrl = normalizeConfiguredIndexUrl(rawIndexUrl)
 
   const desiredIndexes = indexUrl ? [indexUrl] : []
   let installedDeps = []
