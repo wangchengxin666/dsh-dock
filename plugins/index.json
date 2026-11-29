@@ -99,21 +99,21 @@
           "official"
         ],
         "sortKeys": {
-          "updated": 1795883426,
+          "updated": 1795955490,
           "name": 10
         }
       },
       "versions": [
         {
           "version": "0.1.0",
-          "publishTimestamp": 1795883436,
+          "publishTimestamp": 1795955500,
           "engines": {
             "dsh": ">=0.2.0 <0.3.0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/wangchengxin666/dsh-dock",
-            "commit": "af2a7826029adf65dbf4a848cee86f336bea4652",
+            "commit": "6527e613dde79efea126d49e53e289cbe8869198",
             "path": "plugins/custom-theme"
           }
         }
@@ -139,21 +139,21 @@
           "official"
         ],
         "sortKeys": {
-          "updated": 1795883416,
+          "updated": 1795955480,
           "name": 20
         }
       },
       "versions": [
         {
           "version": "1.0.0",
-          "publishTimestamp": 1795883436,
+          "publishTimestamp": 1795955500,
           "engines": {
             "dsh": ">=0.2.0 <0.3.0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/wangchengxin666/dsh-dock",
-            "commit": "af2a7826029adf65dbf4a848cee86f336bea4652",
+            "commit": "6527e613dde79efea126d49e53e289cbe8869198",
             "path": "plugins/file-manager"
           }
         }
@@ -187,21 +187,21 @@
           "self-evolving"
         ],
         "sortKeys": {
-          "updated": 1795883406,
+          "updated": 1795955470,
           "name": 30
         }
       },
       "versions": [
         {
           "version": "0.1.1",
-          "publishTimestamp": 1795883436,
+          "publishTimestamp": 1795955500,
           "engines": {
             "dsh": ">=0.2.0 <0.3.0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/wangchengxin666/dsh-dock",
-            "commit": "af2a7826029adf65dbf4a848cee86f336bea4652",
+            "commit": "6527e613dde79efea126d49e53e289cbe8869198",
             "path": "plugins/sandbox-memory"
           }
         }
@@ -233,21 +233,21 @@
           "official"
         ],
         "sortKeys": {
-          "updated": 1795883396,
+          "updated": 1795955460,
           "name": 40
         }
       },
       "versions": [
         {
           "version": "0.1.0",
-          "publishTimestamp": 1795883436,
+          "publishTimestamp": 1795955500,
           "engines": {
             "dsh": ">=0.2.0 <0.3.0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/wangchengxin666/dsh-dock",
-            "commit": "af2a7826029adf65dbf4a848cee86f336bea4652",
+            "commit": "6527e613dde79efea126d49e53e289cbe8869198",
             "path": "plugins/app-gateway"
           }
         }
@@ -260,8 +260,8 @@
         "zh": "Webhook 触发器"
       },
       "description": {
-        "en": "Receive signed HTTP webhooks on /hooks/<slug>, inspect archived payloads & delivery logs, and wake up DeepSeek Harness sessions automatically.",
-        "zh": "在 /hooks/<slug> 接收经过签名校验的外部 Webhook 事件、留存投递日志并一键重放，异步唤醒 AI 会话执行任务。"
+        "en": "Receive GitHub HMAC-SHA256, Azure DevOps Basic, and Bearer/custom webhooks on /hooks/<slug> with noise filtering, compact field extraction, per-issue/work-item session correlation, and coalescing queues.",
+        "zh": "在 /hooks/<slug> 接入 GitHub HMAC-SHA256、Azure DevOps Basic 等可扩展 Webhook，支持前置过滤、关键字段/变更提取、按 Issue/WorkItem 保持上下文会话与并发排队合并。"
       },
       "author": "DSH Dock",
       "homepage": "https://github.com/wangchengxin666/dsh-dock/tree/main/plugins/webhook-triggers",
@@ -279,21 +279,21 @@
           "official"
         ],
         "sortKeys": {
-          "updated": 1795883386,
+          "updated": 1795955450,
           "name": 50
         }
       },
       "versions": [
         {
-          "version": "0.1.0",
-          "publishTimestamp": 1795883436,
+          "version": "0.2.0",
+          "publishTimestamp": 1795955500,
           "engines": {
             "dsh": ">=0.2.0 <0.3.0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/wangchengxin666/dsh-dock",
-            "commit": "af2a7826029adf65dbf4a848cee86f336bea4652",
+            "commit": "6527e613dde79efea126d49e53e289cbe8869198",
             "path": "plugins/webhook-triggers"
           }
         }
@@ -326,21 +326,21 @@
           "self-evolving"
         ],
         "sortKeys": {
-          "updated": 1795883376,
+          "updated": 1795955440,
           "name": 60
         }
       },
       "versions": [
         {
           "version": "0.1.0",
-          "publishTimestamp": 1795883436,
+          "publishTimestamp": 1795955500,
           "engines": {
             "dsh": ">=0.2.0 <0.3.0"
           },
           "source": {
             "type": "git",
             "url": "https://github.com/wangchengxin666/dsh-dock",
-            "commit": "af2a7826029adf65dbf4a848cee86f336bea4652",
+            "commit": "6527e613dde79efea126d49e53e289cbe8869198",
             "path": "plugins/self-evolve"
           }
         }
