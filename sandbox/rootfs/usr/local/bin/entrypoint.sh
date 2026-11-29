@@ -51,7 +51,10 @@ export CADDY_AUTH_MODE CADDY_AUTH_USER
 
 case "${CADDY_AUTH_MODE}" in
   none)
-    DSH_GATEWAY_AUTH_ACTIVE=false
+    unset DSH_GATEWAY_AUTH_SECRET || true
+    unset DSH_ALLOWED_EMAILS || true
+    DSH_GATEWAY_ALLOW_NONE=true
+    DSH_GATEWAY_AUTH_ACTIVE=true
     ;;
   basic)
     if [ -z "${CADDY_AUTH_PASSWORD_HASH:-}" ]; then
@@ -63,18 +66,23 @@ case "${CADDY_AUTH_MODE}" in
     fi
     DSH_GATEWAY_AUTH_SECRET=${DSH_GATEWAY_AUTH_SECRET:-$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')}
     export DSH_GATEWAY_AUTH_SECRET
+    unset DSH_ALLOWED_EMAILS || true
+    DSH_GATEWAY_ALLOW_NONE=false
     DSH_GATEWAY_AUTH_ACTIVE=true
     ;;
   forward_auth)
     DSH_GATEWAY_AUTH_SECRET=${DSH_GATEWAY_AUTH_SECRET:-$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')}
     export DSH_GATEWAY_AUTH_SECRET
+    DSH_ALLOWED_EMAILS=${DSH_ALLOWED_EMAILS:-${CADDY_ALLOWED_EMAILS:-}}
+    export DSH_ALLOWED_EMAILS
+    DSH_GATEWAY_ALLOW_NONE=false
     DSH_GATEWAY_AUTH_ACTIVE=true
     ;;
   *)
     die "unsupported CADDY_AUTH_MODE=${CADDY_AUTH_MODE} (expected none, basic, or forward_auth)"
     ;;
 esac
-export DSH_GATEWAY_AUTH_ACTIVE
+export DSH_GATEWAY_ALLOW_NONE DSH_GATEWAY_AUTH_ACTIVE
 
 # ---------------------------------------------------------------------------
 # Home volume and persistent directories
@@ -191,6 +199,7 @@ for plugin_dir in custom-theme file-manager sandbox-memory app-gateway webhook-t
   if ! grep -Fxq "${spec}" "${marker_file}" 2>/dev/null && [ -f "/opt/dsh-plugins/${plugin_dir}/package.json" ]; then
     log "installing built-in plugin: ${spec}"
     if runuser -u "${WORKSPACE_USER}" -- env HOME=/home/workspace DSH_HOME=/home/workspace/.dsh \
+      CI=true npm_config_update_notifier=false pnpm_config_update_notifier=false \
       dsh plugin --profile web add "file:/opt/dsh-plugins/${plugin_dir}"; then
       printf '%s\n' "${spec}" >>"${marker_file}"
     else

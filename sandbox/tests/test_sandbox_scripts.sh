@@ -63,14 +63,21 @@ grep -q 'X-DSH-Gateway-Auth "{\$DSH_GATEWAY_AUTH_SECRET}"' "${TMP_WORK}/Caddyfil
 grep -q 'X-Forwarded-User "{http.auth.user.id}"' "${TMP_WORK}/Caddyfile.basic"
 echo "    PASS basic + HTTPS mode"
 
-echo "==> 3. Testing render-caddyfile.sh (forward_auth)"
+echo "==> 3. Testing render-caddyfile.sh (forward_auth + CADDY_ALLOWED_EMAILS + baked secret)"
 CADDY_AUTH_MODE=forward_auth CADDY_FORWARD_AUTH_URL=http://oauth2-proxy:4180 \
+  CADDY_ALLOWED_EMAILS='alice@example.com, bob+work@corp.org' \
+  DSH_GATEWAY_AUTH_SECRET='test-gateway-secret-123' \
   APPS_DIR="${APPS_DIR}" "${RENDER}" "${TMP_WORK}/Caddyfile.fwd"
 
+grep -q 'request_header -X-Auth-Request-Email' "${TMP_WORK}/Caddyfile.fwd"
 grep -q 'forward_auth http://oauth2-proxy:4180' "${TMP_WORK}/Caddyfile.fwd"
+grep -q 'orig_uri' "${TMP_WORK}/Caddyfile.fwd"
+grep -q 'X-DSH-Gateway-Auth "test-gateway-secret-123"' "${TMP_WORK}/Caddyfile.fwd"
+grep -q 'header_regexp X-Auth-Request-Email \^(?i)(alice@example\\.com|bob\\+work@corp\\.org)\$' "${TMP_WORK}/Caddyfile.fwd"
+grep -q 'respond @deniedEmail' "${TMP_WORK}/Caddyfile.fwd"
 grep -q 'handle /oauth2/\*' "${TMP_WORK}/Caddyfile.fwd"
 grep -q 'handle /hooks/\*' "${TMP_WORK}/Caddyfile.fwd"
-echo "    PASS forward_auth mode"
+echo "    PASS forward_auth + allowed emails mode"
 
 echo "==> 4. Testing sandbox-expose (--auth public|caddy, --set-auth, --list --json, rollback)"
 EXPOSE="${REPO_ROOT}/sandbox/rootfs/usr/local/bin/sandbox-expose"

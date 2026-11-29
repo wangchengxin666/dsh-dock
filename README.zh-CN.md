@@ -23,7 +23,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-启动后浏览器打开 `http://localhost:8080/dsh/`，在设置页中填入你的大模型 API 即可开始使用。
+启动后浏览器打开 `http://localhost:8080/dsh/`（默认 `none` 模式下直接免 Token 进入；若设置 `basic` / `forward_auth` 则经过一次网关登录并可按已认证邮箱白名单 `CADDY_ALLOWED_EMAILS` 放行后直通工作台），在设置页中填入你的大模型 API 即可开始使用。
 
 ### 内置插件（默认全开）
 

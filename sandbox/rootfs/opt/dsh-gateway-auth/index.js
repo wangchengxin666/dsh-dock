@@ -1,10 +1,11 @@
 /**
  * Gateway Authentication Provider for DSH (>= 0.2.3).
  *
- * Admits HTTP document, /api/* RPC, and /api/remote.mux WebSocket requests
- * forwarded by the container's Caddy reverse proxy when Basic Auth or
- * ForwardAuth (oauth2-proxy / OIDC) is enabled, carrying the container-local
- * X-DSH-Gateway-Auth secret plus an authenticated user identity header.
+ * Replaces DSH's desktop token/device-pairing screen across all gateway modes:
+ *   - CADDY_AUTH_MODE=basic|forward_auth: admits requests carrying the local
+ *     X-DSH-Gateway-Auth secret plus an authenticated user identity header.
+ *   - CADDY_AUTH_MODE=none (DSH_GATEWAY_ALLOW_NONE=true, no secret set): directly
+ *     admits requests already trusted by DSH Connection's Host/Origin fence.
  */
 import crypto from 'node:crypto'
 
@@ -23,13 +24,34 @@ function readHeader(headers, key) {
 
 export function apply(ctx) {
   const expected = (process.env.DSH_GATEWAY_AUTH_SECRET || '').trim()
-  if (!expected) {
-    ctx.logger?.warn?.('dsh-gateway-auth: DSH_GATEWAY_AUTH_SECRET is empty; provider inactive')
+  const allowNone = (process.env.DSH_GATEWAY_ALLOW_NONE || '').trim() === 'true'
+
+  if (!expected && !allowNone) {
+    ctx.logger?.warn?.(
+      'dsh-gateway-auth: neither DSH_GATEWAY_AUTH_SECRET nor DSH_GATEWAY_ALLOW_NONE=true is set; provider inactive',
+    )
+    return
+  }
+
+  const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+
+  if (!expected && allowNone) {
+    ctx.connection.authentication.register({
+      authenticate() {
+        return peer
+      },
+    })
+    ctx.logger?.info?.('dsh-gateway-auth: registered direct-access owner provider (auth=none)')
     return
   }
 
   const expectedBuf = Buffer.from(expected, 'utf8')
-  const peer = ctx.connection.createPeer({ principal: { kind: 'owner' } })
+  const allowedEmails = new Set(
+    (process.env.DSH_ALLOWED_EMAILS || '')
+      .split(/[\s,]+/)
+      .map((item) => item.trim().toLowerCase())
+      .filter(Boolean),
+  )
 
   ctx.connection.authentication.register({
     authenticate(request) {
@@ -45,6 +67,14 @@ export function apply(ctx) {
         readHeader(request?.headers, 'x-auth-request-user') ||
         readHeader(request?.headers, 'x-auth-request-email')
       if (!user) return undefined
+
+      if (allowedEmails.size > 0) {
+        const email = (
+          readHeader(request?.headers, 'x-auth-request-email') ||
+          readHeader(request?.headers, 'x-forwarded-email')
+        ).toLowerCase()
+        if (!email || !allowedEmails.has(email)) return undefined
+      }
 
       return peer
     },

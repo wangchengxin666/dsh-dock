@@ -12,7 +12,7 @@ fi
 
 args=(--profile web --patch /etc/dsh/sandbox.patch.yml --patch /etc/dsh/no-default-model.patch.yml)
 
-if [ "${DSH_GATEWAY_AUTH_ACTIVE:-false}" = "true" ] && [ -f /etc/dsh/gateway-auth.patch.yml ]; then
+if [ "${DSH_GATEWAY_AUTH_ACTIVE:-true}" = "true" ] && [ -f /etc/dsh/gateway-auth.patch.yml ]; then
   args+=(--patch /etc/dsh/gateway-auth.patch.yml)
 fi
 

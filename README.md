@@ -13,7 +13,7 @@ Internet / Localhost (:8080 or https://<SITE_ADDRESS>)
        └─ /p/<port>/*      ──▶ auth_guard + loopback port forwarder
 ```
 
-All core capabilities (port forwarder, inbound webhooks, `supervisor`, `cron`, and all 6 built-in plugins) are **enabled by default**. Configure only your public address (`SITE_ADDRESS` / `DSH_PUBLIC_URL`) and auth mode (`CADDY_AUTH_MODE`), and set your LLM models directly inside DSH Web Settings.
+All core capabilities (port forwarder, inbound webhooks, `supervisor`, `cron`, and all 6 built-in plugins) are **enabled by default**. Configure only your public address (`SITE_ADDRESS` / `DSH_PUBLIC_URL`) and auth mode (`CADDY_AUTH_MODE=none|basic|forward_auth`; `none` opens DSH directly with no token prompt, and `forward_auth` supports Keycloak/OIDC verified email & `CADDY_ALLOWED_EMAILS` allowlist), and set your LLM models directly inside DSH Web Settings.
 
 ## Quick Start
 

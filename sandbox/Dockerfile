@@ -205,10 +205,21 @@ RUN rm -rf /opt/dsh-plugins/*/.test /opt/dsh-plugins/*/node_modules /opt/dsh-plu
  && grep -Fq '/opt/toolchain/env.sh' /etc/bash.bashrc \
     || printf '\n[ -r /opt/toolchain/env.sh ] && . /opt/toolchain/env.sh\n' >> /etc/bash.bashrc
 
-# Pre-initialize the Web profile so the first start does not need extra work
-# and so a bind-mounted empty HOME still has a template to fall back on.
+# Pre-initialize the Web profile and install all 6 built-in workbench plugins
+# offline during build so fresh container volumes boot in seconds without pnpm
+# checking registry.npmjs.org for update-notifier banners.
 USER workspace
-RUN HOME=/home/workspace DSH_HOME=/home/workspace/.dsh dsh --profile web --help >/dev/null
+RUN mkdir -p /home/workspace/.config/pnpm \
+ && printf 'update-notifier=false\n' > /home/workspace/.config/pnpm/rc \
+ && HOME=/home/workspace DSH_HOME=/home/workspace/.dsh dsh --profile web --help >/dev/null \
+ && marker=/home/workspace/.dsh/.auto_installed_plugins \
+ && : > "${marker}" \
+ && for plugin_dir in custom-theme file-manager sandbox-memory app-gateway webhook-triggers self-evolve; do \
+      CI=true npm_config_update_notifier=false pnpm_config_update_notifier=false \
+      HOME=/home/workspace DSH_HOME=/home/workspace/.dsh \
+        dsh plugin --profile web add "file:/opt/dsh-plugins/${plugin_dir}"; \
+      printf '@dsh-dock/%s\n' "${plugin_dir}" >> "${marker}"; \
+    done
 USER root
 
 # Build-time guard: none, basic, and forward_auth Caddyfiles must all parse cleanly.
@@ -219,6 +230,7 @@ RUN APPS_DIR=/home/workspace/.dsh-sandbox/caddy/apps.d /usr/local/bin/render-cad
       APPS_DIR=/home/workspace/.dsh-sandbox/caddy/apps.d /usr/local/bin/render-caddyfile.sh /tmp/Caddyfile.basic \
  && caddy validate --config /tmp/Caddyfile.basic --adapter caddyfile \
  && CADDY_AUTH_MODE=forward_auth CADDY_FORWARD_AUTH_URL=http://oauth2-proxy:4180 \
+      CADDY_ALLOWED_EMAILS='alice@example.com,bob+work@corp.org' \
       APPS_DIR=/home/workspace/.dsh-sandbox/caddy/apps.d /usr/local/bin/render-caddyfile.sh /tmp/Caddyfile.fwd \
  && caddy validate --config /tmp/Caddyfile.fwd --adapter caddyfile \
  && rm -f /tmp/Caddyfile.none /tmp/Caddyfile.basic /tmp/Caddyfile.fwd

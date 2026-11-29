@@ -1,7 +1,7 @@
-# Gateway Auth overlay (applied on DSH >= 0.2.3 when Caddy auth is enabled
-# and DSH_GATEWAY_AUTH_SECRET is configured).
-# Replaces DSH's standalone launch-token authentication with zero-double-login
-# verification via ctx.connection.authentication backed by Caddy Basic Auth or OAuth2 ForwardAuth.
+# Gateway Auth overlay (always applied on DSH >= 0.2.3 in dsh-dock).
+# Replaces DSH's desktop launch-token and device-pairing UI with Caddy-aligned
+# admission via ctx.connection.authentication (direct owner access in none mode,
+# or zero-double-login HMAC verification in basic / forward_auth modes).
 - id: authentication-token
   disabled: true
 

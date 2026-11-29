@@ -24,6 +24,13 @@ auth_user=${CADDY_AUTH_USER:-admin}
 auth_hash=${CADDY_AUTH_PASSWORD_HASH:-}
 fwd_url=${CADDY_FORWARD_AUTH_URL:-http://oauth2-proxy:4180}
 fwd_url=${fwd_url%/}
+allowed_emails=${CADDY_ALLOWED_EMAILS:-}
+dsh_secret=${DSH_GATEWAY_AUTH_SECRET:-}
+if [ -n "${dsh_secret}" ]; then
+  dsh_secret_value="${dsh_secret}"
+else
+  dsh_secret_value='{$DSH_GATEWAY_AUTH_SECRET}'
+fi
 
 if [ -z "${site_address}" ]; then
   site_header=":${port}"
@@ -60,25 +67,51 @@ EOF
 	}
 }
 EOF
-    dsh_header_block='			header_up X-DSH-Gateway-Auth "{$DSH_GATEWAY_AUTH_SECRET}"
-			header_up X-Forwarded-User "{http.auth.user.id}"
+    dsh_header_block="			header_up X-DSH-Gateway-Auth \"${dsh_secret_value}\"
+			header_up X-Forwarded-User \"{http.auth.user.id}\"
 			header_up -X-Auth-Request-User
-			header_up -X-Auth-Request-Email'
+			header_up -X-Auth-Request-Email"
     ;;
   forward_auth)
+    email_guard_block=""
+    if [ -n "${allowed_emails}" ]; then
+      regex_parts=""
+      IFS=',' read -r -a raw_emails <<<"${allowed_emails// /,}"
+      for raw_email in "${raw_emails[@]}"; do
+        raw_email=${raw_email//[[:space:]]/}
+        [ -n "${raw_email}" ] || continue
+        escaped_email=$(printf '%s' "${raw_email}" | sed 's/[][\.^$*+?(){}|/]/\\&/g')
+        if [ -z "${regex_parts}" ]; then
+          regex_parts="${escaped_email}"
+        else
+          regex_parts="${regex_parts}|${escaped_email}"
+        fi
+      done
+      if [ -n "${regex_parts}" ]; then
+        email_guard_block="
+		@deniedEmail not header_regexp X-Auth-Request-Email ^(?i)(${regex_parts})\$
+		respond @deniedEmail \"Forbidden: verified email is not allowed (sign out at /oauth2/sign_out?rd=/dsh/)\" 403"
+      fi
+    fi
     read -r -d '' auth_guard_block <<EOF || true
 (auth_guard) {
-	forward_auth ${fwd_url} {
-		uri /oauth2/auth
-		copy_headers X-Forwarded-User X-Auth-Request-User X-Auth-Request-Email
-		@unauth status 401
-		handle_response @unauth {
-			redir * /oauth2/start?rd={http.request.uri} 302
-		}
+	route {
+		request_header -X-DSH-Gateway-Auth
+		request_header -X-Forwarded-User
+		request_header -X-Auth-Request-User
+		request_header -X-Auth-Request-Email
+		forward_auth ${fwd_url} {
+			uri /oauth2/auth
+			copy_headers X-Forwarded-User X-Auth-Request-User X-Auth-Request-Email
+			@unauth status 401
+			handle_response @unauth {
+				redir * /oauth2/start?rd={http.request.orig_uri} 302
+			}
+		}${email_guard_block}
 	}
 }
 EOF
-    dsh_header_block='			header_up X-DSH-Gateway-Auth "{$DSH_GATEWAY_AUTH_SECRET}"'
+    dsh_header_block="			header_up X-DSH-Gateway-Auth \"${dsh_secret_value}\""
     ;;
   *)
     echo "render-caddyfile.sh: unsupported CADDY_AUTH_MODE=${auth_mode} (expected none, basic, or forward_auth)" >&2
