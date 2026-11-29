@@ -7,7 +7,7 @@ A clean, zero-baggage **single-container AI workbench** powered by **Caddy + Sup
 ```text
 Internet / Localhost (:8080 or https://<SITE_ADDRESS>)
   └─ Caddy 2.11 (built-in gateway + auto HTTPS when domain is configured)
-       ├─ /hooks/<slug>    ──▶ Webhook Triggers (:4095) · HMAC-SHA256 / Bearer auth · async session wakeup
+       ├─ /hooks/<slug>    ──▶ Webhook Triggers (:4095) · GitHub HMAC / ADO Basic / Bearer · entity session queue
        ├─ /dsh/*           ──▶ auth_guard (none | basic | forward_auth) + DSH Web (:3080, zero double login)
        ├─ /apps/<name>/*   ──▶ Dynamic per-app routes (`--auth public` or `--auth caddy`)
        └─ /p/<port>/*      ──▶ auth_guard + loopback port forwarder

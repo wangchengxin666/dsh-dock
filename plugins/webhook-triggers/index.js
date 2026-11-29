@@ -1,11 +1,22 @@
 import { createWebhookStore } from './src/host/store.js'
 import { createWebhookDispatcher } from './src/host/dispatcher.js'
-import { startWebhookHttpServer, createWebhookHttpHandler, verifyWebhookRequest } from './src/host/server.js'
+import {
+  createWebhookHttpHandler,
+  prepareWebhookJob,
+  startWebhookHttpServer,
+  verifyWebhookRequest,
+} from './src/host/server.js'
+import {
+  getWebhookProvider,
+  listWebhookProviders,
+  registerWebhookProvider,
+} from './src/host/providers.js'
 import {
   REPLAY_ENDPOINT,
   RULE_DELETE_ENDPOINT,
   RULE_ROTATE_SECRET_ENDPOINT,
   RULE_SAVE_ENDPOINT,
+  SESSION_UNBIND_ENDPOINT,
   STATE_ENDPOINT,
   TEST_FIRE_ENDPOINT,
   registerBrowserRoutes,
@@ -21,12 +32,17 @@ export {
   RULE_ROTATE_SECRET_ENDPOINT,
   REPLAY_ENDPOINT,
   TEST_FIRE_ENDPOINT,
+  SESSION_UNBIND_ENDPOINT,
   WEBHOOK_TOOL_NAMES,
   buildWebhookSkillMarkdown,
   createWebhookStore,
   createWebhookDispatcher,
   createWebhookHttpHandler,
+  prepareWebhookJob,
   verifyWebhookRequest,
+  registerWebhookProvider,
+  getWebhookProvider,
+  listWebhookProviders,
 }
 
 export function apply(ctx, config = {}) {

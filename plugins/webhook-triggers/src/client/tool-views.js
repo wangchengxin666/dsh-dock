@@ -33,7 +33,9 @@ export function createWebhookToolView({ React, getLocale, subscribeLocale }) {
       ? 'toolCreateTitle'
       : name === 'webhook_recent_deliveries'
         ? 'toolDeliveriesTitle'
-        : 'toolListTitle'
+        : name === 'webhook_sessions'
+          ? 'toolSessionsTitle'
+          : 'toolListTitle'
 
     return h(
       'div',

@@ -4,12 +4,15 @@ const WH_RULE_DELETE_API = 'api/webhook-triggers.rule-delete'
 const WH_RULE_ROTATE_API = 'api/webhook-triggers.rule-rotate-secret'
 const WH_REPLAY_API = 'api/webhook-triggers.replay'
 const WH_TEST_FIRE_API = 'api/webhook-triggers.test-fire'
+const WH_SESSION_UNBIND_API = 'api/webhook-triggers.session-unbind'
 
 const EMPTY_STATE = {
   webhooks_base_url: '',
   listener_port: 4095,
   rules: [],
   deliveries: [],
+  sessions: [],
+  queue_metrics: { running: 0, active_keys: 0, queued: 0 },
   updated_at: null,
 }
 
@@ -59,6 +62,10 @@ export function createWebhookController({ fetchImpl = globalThis.fetch } = {}) {
       ...next,
       rules: Array.isArray(next.rules) ? next.rules : [],
       deliveries: Array.isArray(next.deliveries) ? next.deliveries : [],
+      sessions: Array.isArray(next.sessions) ? next.sessions : [],
+      queue_metrics: next.queue_metrics && typeof next.queue_metrics === 'object'
+        ? next.queue_metrics
+        : EMPTY_STATE.queue_metrics,
     }
   }
 
@@ -97,7 +104,10 @@ export function createWebhookController({ fetchImpl = globalThis.fetch } = {}) {
     deleteRule({ id, slug }) { return mutate(WH_RULE_DELETE_API, { id, slug }, 'toastDeleted') },
     rotateSecret({ id, slug }) { return mutate(WH_RULE_ROTATE_API, { id, slug }, 'toastRotated') },
     replayDelivery(deliveryId) { return mutate(WH_REPLAY_API, { deliveryId }, 'toastReplayed') },
-    testFire({ id, slug, payload }) { return mutate(WH_TEST_FIRE_API, { id, slug, payload }, 'toastTestFired') },
+    testFire({ id, slug, payload, headers }) { return mutate(WH_TEST_FIRE_API, { id, slug, payload, headers }, 'toastTestFired') },
+    unbindSession({ key, ruleId, correlationKey, sessionId }) {
+      return mutate(WH_SESSION_UNBIND_API, { key, ruleId, correlationKey, sessionId }, 'toastSessionUnbound')
+    },
     dispose() {
       disposed = true
       if (toastTimer) clearTimeout(toastTimer)

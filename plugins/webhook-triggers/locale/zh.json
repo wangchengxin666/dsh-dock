@@ -1,4 +1,4 @@
 {
   "name": "Webhook 触发器",
-  "description": "在 /hooks/<slug> 接收经过签名校验的外部 Webhook 事件、留存投递日志并一键重放，异步唤醒 AI 会话执行任务。"
+  "description": "在 /hooks/<slug> 接入 GitHub HMAC-SHA256、Azure DevOps Basic 等可扩展 Webhook，支持前置过滤、关键字段/变更提取、按 Issue/WorkItem 保持上下文会话与并发排队合并。"
 }

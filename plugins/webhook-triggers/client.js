@@ -15,48 +15,461 @@ window.__ModuleLoader__.load({
 
     // --- shared/model.js ---
     const HOOK_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
-    const VALID_AUTH_MODES = ['hmac_sha256', 'bearer', 'both', 'open']
-    const VALID_SESSION_MODES = ['new', 'pinned']
+    const VALID_PROVIDERS = ['generic', 'github', 'azure_devops']
+    const VALID_AUTH_MODES = ['hmac_sha256', 'bearer', 'basic', 'both', 'open']
+    const VALID_SESSION_MODES = ['new', 'pinned', 'by_key']
+    const VALID_QUEUE_MODES = ['coalesce', 'fifo']
+    const VALID_MISSING_KEY_MODES = ['new', 'ignore']
+    const VALID_FILTER_OPS = ['eq', 'neq', 'in', 'not_in', 'contains', 'exists', 'not_exists', 'regex']
 
     function normalizeSlug(raw) {
       return String(raw || '').trim().toLowerCase()
     }
 
-    function lookupPath(obj, dotPath) {
-      if (!obj || typeof obj !== 'object' || !dotPath) return ''
+    function normalizeEnum(value, allowed, fallback) {
+      const clean = String(value || '').trim().toLowerCase()
+      return allowed.includes(clean) ? clean : fallback
+    }
+
+    /**
+     * Parse a JSON/expression path into property tokens, supporting quoted keys
+     * with dots (e.g. `resource.fields['System.Title']`) and array indices (`labels[0].name`).
+     */
+    function parsePathSegments(pathExpr) {
+      const raw = String(pathExpr || '').trim()
+      if (!raw) return []
+
+      const parts = []
+      let i = 0
+      while (i < raw.length) {
+        if (raw[i] === '.') {
+          i += 1
+          continue
+        }
+        if (raw[i] === '[') {
+          const close = raw.indexOf(']', i + 1)
+          if (close === -1) break
+          let inner = raw.slice(i + 1, close).trim()
+          if ((inner.startsWith("'") && inner.endsWith("'")) || (inner.startsWith('"') && inner.endsWith('"'))) {
+            inner = inner.slice(1, -1)
+          }
+          if (inner !== '') parts.push(inner)
+          i = close + 1
+          continue
+        }
+        let end = i
+        while (end < raw.length && raw[end] !== '.' && raw[end] !== '[') end += 1
+        const token = raw.slice(i, end).trim()
+        if (token !== '') parts.push(token)
+        i = end
+      }
+      return parts
+    }
+
+    function lookupRawPath(obj, expr) {
+      if (!obj || typeof obj !== 'object' || !expr) return undefined
       let cur = obj
-      for (const part of String(dotPath).split('.')) {
-        if (cur == null || typeof cur !== 'object' || !(part in cur)) return ''
-        cur = cur[part]
+      for (const part of parsePathSegments(expr)) {
+        if (cur == null || typeof cur !== 'object') return undefined
+        if (Array.isArray(cur) && /^\d+$/.test(part)) {
+          const idx = Number(part)
+          if (idx < 0 || idx >= cur.length) return undefined
+          cur = cur[idx]
+        } else if (Object.prototype.hasOwnProperty.call(cur, part)) {
+          cur = cur[part]
+        } else {
+          return undefined
+        }
       }
-      if (cur == null) return ''
-      if (typeof cur === 'object') {
-        try { return JSON.stringify(cur) } catch { return '' }
+      return cur
+    }
+
+    function stringifyExtractedValue(val, maxLen = 1500) {
+      if (val === undefined || val === null) return ''
+      let out
+      if (typeof val === 'string') {
+        out = val.trim()
+      } else if (typeof val === 'number' || typeof val === 'boolean') {
+        out = String(val)
+      } else if (typeof val === 'object') {
+        if (typeof val.displayName === 'string' && val.uniqueName) {
+          out = `${val.displayName} <${val.uniqueName}>`
+        } else if (typeof val.displayName === 'string') {
+          out = val.displayName
+        } else if (typeof val.login === 'string') {
+          out = val.login
+        } else if (typeof val.newValue !== 'undefined' && Object.keys(val).length <= 2) {
+          out = String(val.newValue ?? '')
+        } else {
+          try { out = JSON.stringify(val) } catch { out = '' }
+        }
+      } else {
+        out = String(val)
       }
-      return String(cur)
+      if (!out) return ''
+      return maxLen > 0 && out.length > maxLen ? `${out.slice(0, maxLen)}…` : out
+    }
+
+    function resolveSingleRootExpr(rootVars, expr) {
+      const trimmed = String(expr || '').trim()
+      if (!trimmed) return undefined
+      if (trimmed === 'payload_path') return rootVars.payload_path
+      if (trimmed === 'payload_preview') return rootVars.payload_preview
+      if (trimmed === 'event_name') return rootVars.event_name
+      if (trimmed === 'correlation_key') return rootVars.correlation_key
+      if (trimmed === 'extracted_summary') return rootVars.extracted_summary
+      if (trimmed === 'hook.slug') return rootVars.hook?.slug
+      if (trimmed === 'hook.name') return rootVars.hook?.name
+      if (trimmed === 'delivery.id') return rootVars.delivery?.id
+      if (trimmed.startsWith('payload.')) return lookupRawPath(rootVars.payload, trimmed.slice('payload.'.length))
+      if (trimmed.startsWith('payload[')) return lookupRawPath(rootVars.payload, trimmed.slice('payload'.length))
+      if (trimmed.startsWith('headers.')) {
+        const sub = trimmed.slice('headers.'.length)
+        const segs = parsePathSegments(sub)
+        if (segs.length === 1) return rootVars.headers?.[segs[0].toLowerCase()]
+        return lookupRawPath(rootVars.headers, sub.toLowerCase())
+      }
+      if (trimmed.startsWith('extracted.')) return lookupRawPath(rootVars.extracted, trimmed.slice('extracted.'.length))
+      return lookupRawPath(rootVars, trimmed)
+    }
+
+    function resolveFallbackRaw(vars, expr, { allowMissingFallback = true } = {}) {
+      const candidates = allowMissingFallback ? String(expr || '').split('??') : [String(expr || '')]
+      for (const cand of candidates) {
+        const val = resolveSingleRootExpr(vars, cand)
+        if (val !== undefined && val !== null && val !== '') return val
+      }
+      return undefined
+    }
+
+    function lookupPath(obj, dotPath) {
+      return stringifyExtractedValue(lookupRawPath(obj, dotPath), 0)
+    }
+
+    function renderTemplateString(template, vars = {}) {
+      const source = String(template || '')
+      if (!source) return ''
+      return source.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_match, expr) => {
+        const raw = resolveFallbackRaw(vars, expr)
+        return stringifyExtractedValue(raw, 0)
+      })
+    }
+
+    function parseExtractFieldsSpec(input) {
+      if (Array.isArray(input)) {
+        return input
+          .filter((item) => item && typeof item === 'object')
+          .map((item) => ({
+            label: String(item.label || item.key || '').trim(),
+            path: String(item.path || item.expr || '').trim(),
+          }))
+          .filter((item) => item.label && item.path)
+      }
+      const lines = String(input || '').split(/\r?\n/)
+      const out = []
+      for (const line of lines) {
+        const clean = line.trim()
+        if (!clean || clean.startsWith('#')) continue
+        const eq = clean.indexOf('=')
+        if (eq === -1) {
+          const colon = clean.indexOf(':')
+          if (colon === -1) continue
+          const label = clean.slice(0, colon).trim()
+          const path = clean.slice(colon + 1).trim()
+          if (label && path) out.push({ label, path })
+          continue
+        }
+        const label = clean.slice(0, eq).trim()
+        const path = clean.slice(eq + 1).trim()
+        if (label && path) out.push({ label, path })
+      }
+      return out
+    }
+
+    function formatExtractFieldsText(list) {
+      return parseExtractFieldsSpec(list).map((f) => `${f.label} = ${f.path}`).join('\n')
+    }
+
+    function parseFilterRulesSpec(input) {
+      if (Array.isArray(input)) {
+        return input
+          .filter((r) => r && typeof r === 'object')
+          .map((r) => ({
+            path: String(r.path || '').trim(),
+            op: normalizeEnum(r.op, VALID_FILTER_OPS, 'eq'),
+            value: r.value === undefined || r.value === null ? '' : String(r.value),
+          }))
+          .filter((r) => r.path)
+      }
+      const text = String(input || '').trim()
+      if (!text) return []
+      if (text.startsWith('[')) {
+        try {
+          return parseFilterRulesSpec(JSON.parse(text))
+        } catch {
+          return []
+        }
+      }
+      const out = []
+      const opMap = [
+        ['!==', 'neq'],
+        ['!=', 'neq'],
+        ['===', 'eq'],
+        ['==', 'eq'],
+        ['=', 'eq'],
+        [' not_in ', 'not_in'],
+        [' in ', 'in'],
+        [' contains ', 'contains'],
+        [' regex ', 'regex'],
+        ['~=', 'regex'],
+      ]
+      for (const line of text.split(/\r?\n/)) {
+        const clean = line.trim()
+        if (!clean || clean.startsWith('#')) continue
+        if (clean.endsWith(' exists')) {
+          out.push({ path: clean.slice(0, -' exists'.length).trim(), op: 'exists', value: '' })
+          continue
+        }
+        if (clean.endsWith(' not_exists')) {
+          out.push({ path: clean.slice(0, -' not_exists'.length).trim(), op: 'not_exists', value: '' })
+          continue
+        }
+        let matched = false
+        for (const [token, op] of opMap) {
+          const idx = clean.indexOf(token)
+          if (idx > 0) {
+            const path = clean.slice(0, idx).trim()
+            let val = clean.slice(idx + token.length).trim()
+            if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+              val = val.slice(1, -1)
+            }
+            if (path) out.push({ path, op, value: val })
+            matched = true
+            break
+          }
+        }
+        if (!matched && clean) {
+          out.push({ path: clean, op: 'exists', value: '' })
+        }
+      }
+      return out
+    }
+
+    function formatFilterRulesText(list) {
+      return parseFilterRulesSpec(list).map((r) => {
+        if (r.op === 'exists' || r.op === 'not_exists') return `${r.path} ${r.op}`
+        if (r.op === 'eq') return `${r.path} == ${r.value}`
+        if (r.op === 'neq') return `${r.path} != ${r.value}`
+        return `${r.path} ${r.op} ${r.value}`
+      }).join('\n')
+    }
+
+    function wildcardToRegex(pattern) {
+      const escaped = String(pattern || '').trim().replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')
+      return new RegExp(`^${escaped}$`, 'i')
+    }
+
+    function evaluateWebhookFilter(rule, context = {}) {
+      const allowedEvents = String(rule?.event_types || '')
+        .split(/[\r\n,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+
+      if (allowedEvents.length > 0) {
+        const eventName = String(context.event_name || '').trim()
+        const matchedEvent = eventName && allowedEvents.some((pat) => wildcardToRegex(pat).test(eventName))
+        if (!matchedEvent) {
+          return {
+            pass: false,
+            reason: `Event "${eventName || 'unknown'}" did not match event_types (${allowedEvents.join(', ')})`,
+          }
+        }
+      }
+
+      const filterRules = parseFilterRulesSpec(rule?.filter_rules)
+      for (const cond of filterRules) {
+        const raw = resolveFallbackRaw(context, cond.path, { allowMissingFallback: false })
+        const exists = raw !== undefined && raw !== null && raw !== ''
+        const actualStr = stringifyExtractedValue(raw, 0)
+        const target = String(cond.value || '')
+
+        if (cond.op === 'exists' && !exists) {
+          return { pass: false, reason: `Filter failed: ${cond.path} missing` }
+        }
+        if (cond.op === 'not_exists' && exists) {
+          return { pass: false, reason: `Filter failed: ${cond.path} exists` }
+        }
+        if (cond.op === 'eq' && actualStr !== target) {
+          return { pass: false, reason: `Filter failed: ${cond.path} ("${actualStr}") != "${target}"` }
+        }
+        if (cond.op === 'neq' && exists && actualStr === target) {
+          return { pass: false, reason: `Filter rejected: ${cond.path} == "${target}"` }
+        }
+        if (cond.op === 'contains' && !actualStr.toLowerCase().includes(target.toLowerCase())) {
+          return { pass: false, reason: `Filter failed: ${cond.path} does not contain "${target}"` }
+        }
+        if (cond.op === 'in') {
+          const allowedVals = target.split(',').map((s) => s.trim()).filter(Boolean)
+          if (!allowedVals.includes(actualStr)) {
+            return { pass: false, reason: `Filter failed: ${cond.path} ("${actualStr}") not in [${allowedVals.join(', ')}]` }
+          }
+        }
+        if (cond.op === 'not_in') {
+          const blockedVals = target.split(',').map((s) => s.trim()).filter(Boolean)
+          if (exists && blockedVals.includes(actualStr)) {
+            return { pass: false, reason: `Filter rejected: ${cond.path} ("${actualStr}") in blocked list` }
+          }
+        }
+        if (cond.op === 'regex') {
+          try {
+            if (!new RegExp(target, 'i').test(actualStr)) {
+              return { pass: false, reason: `Filter failed: ${cond.path} did not match /${target}/` }
+            }
+          } catch {
+            return { pass: false, reason: `Invalid regex in filter: ${target}` }
+          }
+        }
+      }
+
+      return { pass: true }
+    }
+
+    function resolveCorrelationKey(rule, context = {}) {
+      const mode = normalizeEnum(rule?.session_mode, VALID_SESSION_MODES, 'new')
+      if (mode !== 'by_key') return ''
+      const tpl = String(rule?.session_key_template || '').trim()
+      if (!tpl) return ''
+      return renderTemplateString(tpl, context).trim().slice(0, 180)
+    }
+
+    function formatExtractedSummary(extracted) {
+      if (!extracted || typeof extracted !== 'object') return ''
+      const lines = []
+      for (const [k, v] of Object.entries(extracted)) {
+        if (v === undefined || v === null || v === '') continue
+        if (Array.isArray(v)) {
+          if (v.length === 0) continue
+          lines.push(`- ${k}:`)
+          for (const entry of v.slice(0, 20)) {
+            lines.push(`  - ${typeof entry === 'string' ? entry : JSON.stringify(entry)}`)
+          }
+        } else if (typeof v === 'object') {
+          lines.push(`- ${k}: ${JSON.stringify(v)}`)
+        } else {
+          const str = String(v)
+          if (str.includes('\n')) {
+            lines.push(`- ${k}:\n${str.split('\n').map((l) => `  ${l}`).join('\n')}`)
+          } else {
+            lines.push(`- ${k}: ${str}`)
+          }
+        }
+      }
+      return lines.join('\n')
     }
 
     function renderPromptTemplate(template, vars = {}) {
+      const summaryText = vars.extracted_summary ?? formatExtractedSummary(vars.extracted)
+      const mergedVars = { ...vars, extracted_summary: summaryText }
       const source = String(template || '').trim()
       if (!source) {
         return [
           `Webhook event triggered: ${vars.hook?.name || vars.hook?.slug || 'unknown'} (/hooks/${vars.hook?.slug || ''})`,
+          vars.event_name ? `Event: ${vars.event_name}` : '',
+          vars.correlation_key ? `Entity Key: ${vars.correlation_key}` : '',
           vars.delivery?.id ? `Delivery ID: ${vars.delivery.id}` : '',
+          summaryText ? `Extracted Key Fields:\n${summaryText}` : '',
+          !summaryText && vars.payload_preview ? `Payload preview:\n\`\`\`json\n${vars.payload_preview}\n\`\`\`` : '',
           vars.payload_path ? `Full raw payload saved at: ${vars.payload_path}` : '',
-          vars.payload_preview ? `Payload preview:\n\`\`\`json\n${vars.payload_preview}\n\`\`\`` : '',
         ].filter(Boolean).join('\n\n')
       }
 
-      return source.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_match, expr) => {
-        if (expr === 'payload_path') return String(vars.payload_path || '')
-        if (expr === 'payload_preview') return String(vars.payload_preview || '')
-        if (expr === 'hook.slug') return String(vars.hook?.slug || '')
-        if (expr === 'hook.name') return String(vars.hook?.name || '')
-        if (expr === 'delivery.id') return String(vars.delivery?.id || '')
-        if (expr.startsWith('payload.')) return lookupPath(vars.payload, expr.slice('payload.'.length))
-        if (expr.startsWith('headers.')) return lookupPath(vars.headers, expr.slice('headers.'.length).toLowerCase())
-        return lookupPath(vars, expr)
+      return renderTemplateString(source, mergedVars)
+    }
+
+    function renderCoalescedPrompt(rule, jobs = []) {
+      if (!Array.isArray(jobs) || jobs.length === 0) return ''
+      if (jobs.length === 1) return jobs[0].promptText
+
+      const lead = jobs[0]
+      const lines = [
+        `[Coalesced Webhook Batch: ${jobs.length} queued updates combined for ${lead.correlationKey || rule?.name || rule?.slug}]`,
+        `Hook: ${rule?.name || rule?.slug || 'unknown'} (/hooks/${rule?.slug || ''})`,
+        `While the previous turn was busy, ${jobs.length} updates arrived in chronological order:`,
+        '',
+      ]
+      jobs.forEach((job, idx) => {
+        const summary = formatExtractedSummary(job.extracted) || job.promptText
+        lines.push(`### Update ${idx + 1}/${jobs.length} · ${job.deliveryId} (${job.eventName || 'event'} @ ${job.receivedAt || ''})`)
+        lines.push(summary)
+        if (job.payloadPath) lines.push(`Raw payload: ${job.payloadPath}`)
+        lines.push('')
       })
+      lines.push('Review the chronological updates above and respond cleanly based on the latest state.')
+      return lines.join('\n')
+    }
+
+    const WEBHOOK_PRESETS = {
+      generic: {
+        id: 'generic',
+        provider: 'generic',
+        auth_mode: 'hmac_sha256',
+        auth_username: '',
+        session_mode: 'new',
+        session_key_template: '',
+        on_missing_key: 'new',
+        queue_mode: 'coalesce',
+        event_types: '',
+        filter_rules: [],
+        extract_fields: [],
+        prompt_template: '',
+      },
+      github: {
+        id: 'github',
+        provider: 'github',
+        auth_mode: 'hmac_sha256',
+        auth_username: '',
+        session_mode: 'by_key',
+        session_key_template: 'gh:{{payload.repository.full_name}}#{{payload.issue.number ?? payload.pull_request.number}}',
+        on_missing_key: 'ignore',
+        queue_mode: 'coalesce',
+        event_types: 'issues.opened, issues.reopened, issues.edited, issue_comment.created, pull_request.opened, pull_request.synchronize',
+        filter_rules: [
+          { path: 'payload.sender.type', op: 'neq', value: 'Bot' },
+        ],
+        extract_fields: [
+          { label: 'repo', path: 'payload.repository.full_name' },
+          { label: 'number', path: 'payload.issue.number ?? payload.pull_request.number' },
+          { label: 'title', path: 'payload.issue.title ?? payload.pull_request.title' },
+          { label: 'state', path: 'payload.issue.state ?? payload.pull_request.state' },
+          { label: 'sender', path: 'payload.sender.login' },
+          { label: 'url', path: 'payload.comment.html_url ?? payload.issue.html_url ?? payload.pull_request.html_url' },
+          { label: 'body', path: 'payload.comment.body ?? payload.issue.body ?? payload.pull_request.body' },
+        ],
+        prompt_template: '',
+      },
+      azure_devops: {
+        id: 'azure_devops',
+        provider: 'azure_devops',
+        auth_mode: 'basic',
+        auth_username: 'ado-hook',
+        session_mode: 'by_key',
+        session_key_template: "ado:{{payload.resource.revision.fields['System.TeamProject'] ?? payload.resourceContainers.project.id}}#{{payload.resource.workItemId ?? payload.resource.revision.id ?? payload.resource.id}}",
+        on_missing_key: 'new',
+        queue_mode: 'coalesce',
+        event_types: 'workitem.created, workitem.updated, workitem.commented',
+        filter_rules: [],
+        extract_fields: [
+          { label: 'project', path: "payload.resource.revision.fields['System.TeamProject'] ?? payload.resource.fields['System.TeamProject']" },
+          { label: 'workItemId', path: 'payload.resource.workItemId ?? payload.resource.revision.id ?? payload.resource.id' },
+          { label: 'type', path: "payload.resource.revision.fields['System.WorkItemType'] ?? payload.resource.fields['System.WorkItemType']" },
+          { label: 'title', path: "payload.resource.revision.fields['System.Title'] ?? payload.resource.fields['System.Title'].newValue ?? payload.resource.fields['System.Title']" },
+          { label: 'state', path: "payload.resource.revision.fields['System.State'] ?? payload.resource.fields['System.State'].newValue ?? payload.resource.fields['System.State']" },
+          { label: 'assignedTo', path: "payload.resource.revision.fields['System.AssignedTo'] ?? payload.resource.fields['System.AssignedTo'].newValue ?? payload.resource.fields['System.AssignedTo']" },
+          { label: 'comment', path: 'payload.resource.comment ?? payload.detailedMessage.text ?? payload.message.text' },
+          { label: 'url', path: 'payload.resource._links.html.href ?? payload.resource.url' },
+        ],
+        prompt_template: '',
+      },
     }
 
     // --- client/locale.js ---
@@ -64,25 +477,42 @@ window.__ModuleLoader__.load({
       en: {
         panel: 'Webhooks',
         title: 'Webhook Triggers',
-        subtitle: 'Receive signed HTTP events on /hooks/<slug>, archive payloads, and wake DSH sessions asynchronously.',
+        subtitle: 'Receive GitHub / Azure DevOps / custom events on /hooks/<slug>, filter & extract key fields, correlate sessions, and coalesce bursts.',
         listenerBadge: 'Ingress: /hooks/<slug> (127.0.0.1:{port})',
+        queueBadge: 'Queue: {running} running · {queued} queued',
         refresh: 'Refresh',
         refreshing: 'Refreshing...',
         newRuleBtn: '+ New Webhook',
         cancel: 'Cancel',
         saveRule: 'Save Webhook',
-        slugPlaceholder: 'URL slug (e.g. github-ci)',
-        namePlaceholder: 'Display name (e.g. GitHub CI Alert)',
+        updateRule: 'Update Webhook',
+        presetLabel: 'Platform Preset',
+        presetGeneric: 'Generic JSON',
+        presetGithub: 'GitHub Issue / PR',
+        presetAdo: 'Azure DevOps WorkItem',
+        slugPlaceholder: 'URL slug (e.g. github-issues or ado-wi)',
+        namePlaceholder: 'Display name (e.g. GitHub Issue Bot)',
         authLabel: 'Auth mode',
-        authHmac: 'HMAC-SHA256 (X-Hub-Signature-256)',
+        authHmac: 'HMAC-SHA256 (GitHub / X-Hub-Signature-256)',
         authBearer: 'Bearer Token',
+        authBasic: 'HTTP Basic Auth (Azure DevOps)',
         authBoth: 'HMAC-SHA256 or Bearer',
         authOpen: 'Open (Unauthenticated - Testing only)',
-        sessionLabel: 'Session target',
+        authUsernamePlaceholder: 'Basic Auth username (e.g. ado-hook)',
+        sessionLabel: 'Session correlation',
         sessionNew: 'Create fresh session per trigger',
         sessionPinned: 'Reuse pinned session ID',
+        sessionByKey: 'Correlate session by Payload / Route key',
         pinnedSessionPlaceholder: 'Pinned session ID (optional)',
-        promptPlaceholder: 'Instruction template (supports {{payload_path}}, {{payload.event}}, {{payload_preview}})',
+        sessionKeyPlaceholder: 'Session key template (e.g. gh:{{payload.repository.full_name}}#{{payload.issue.number}})',
+        missingKeyNew: 'On empty key: open temporary session',
+        missingKeyIgnore: 'On empty key: ignore event (e.g. ping)',
+        queueCoalesce: 'Queue: coalesce burst updates into one turn',
+        queueFifo: 'Queue: strict per-event FIFO',
+        eventTypesPlaceholder: 'Allowed event types (comma-separated, e.g. issues.opened, workitem.updated)',
+        filterRulesPlaceholder: 'Filter conditions (one per line, e.g. payload.sender.type != Bot)',
+        extractFieldsPlaceholder: 'Compact field extraction (one key = path per line; avoids dumping raw JSON)',
+        promptPlaceholder: 'Optional custom prompt template (uses {{extracted_summary}}, {{payload_path}}, {{payload.*}})',
         callbackPlaceholder: 'Optional completion callback URL (https://...)',
         rulesTitle: 'Configured Triggers',
         rulesEmpty: 'No webhook triggers configured yet. Click "+ New Webhook" or create one via AI chat.',
@@ -90,6 +520,7 @@ window.__ModuleLoader__.load({
         disabled: 'Disabled',
         enable: 'Enable',
         disable: 'Disable',
+        editRule: 'Edit',
         testFire: 'Test Fire',
         rotateSecret: 'Rotate Secret',
         showSecret: 'Show Secret',
@@ -97,22 +528,31 @@ window.__ModuleLoader__.load({
         copyEndpoint: 'Copy URL',
         copyCurl: 'Copy curl',
         deleteRule: 'Delete',
+        sessionsTitle: 'Correlated Entity Sessions',
+        sessionsEmpty: 'No active Issue / WorkItem sessions bound yet.',
+        sessionHits: '{count} events',
+        unbindSession: 'Reset / Unbind',
         deliveriesTitle: 'Recent Deliveries',
         deliveriesEmpty: 'No inbound requests recorded yet.',
         replay: 'Replay',
         payloadFile: 'Payload',
         sessionId: 'Session',
+        correlationKey: 'Entity Key',
+        mergedInto: 'Merged into',
+        extractedPreview: 'Extracted Fields',
         replyPreview: 'AI Reply Preview',
         toastSaved: 'Webhook rule saved',
         toastDeleted: 'Webhook rule deleted',
         toastRotated: 'Signing secret rotated',
         toastReplayed: 'Delivery replayed into DSH session',
         toastTestFired: 'Test webhook dispatched',
+        toastSessionUnbound: 'Entity session unbound; next event will start fresh',
         toastCopied: 'Copied to clipboard',
         toastError: 'Action failed: {detail}',
         toolListTitle: 'List Webhook Triggers',
         toolCreateTitle: 'Configure Webhook Trigger',
         toolDeliveriesTitle: 'Recent Webhook Deliveries',
+        toolSessionsTitle: 'Correlated Webhook Sessions',
         toolRunning: 'Running...',
         toolDone: 'Completed',
         toolFailed: 'Failed',
@@ -120,25 +560,42 @@ window.__ModuleLoader__.load({
       zh: {
         panel: 'Webhook',
         title: 'Webhook 触发器',
-        subtitle: '在 /hooks/<slug> 接收签名校验的外部事件，落盘完整报文并异步唤醒 AI 会话。',
+        subtitle: '支持 GitHub / Azure DevOps / 自定义签名与认证，消息过滤、精简字段提取、按实体绑定上下文与同 Key 排队合并。',
         listenerBadge: '入口路由：/hooks/<slug> (127.0.0.1:{port})',
+        queueBadge: '调度队列：{running} 执行中 · {queued} 排队中',
         refresh: '刷新',
         refreshing: '刷新中...',
         newRuleBtn: '+ 新建 Webhook',
         cancel: '取消',
         saveRule: '保存规则',
-        slugPlaceholder: '路径别名（如 github-ci）',
-        namePlaceholder: '展示名称（如 GitHub 告警通知）',
+        updateRule: '更新规则',
+        presetLabel: '平台预设',
+        presetGeneric: '自定义通用 JSON',
+        presetGithub: 'GitHub Issue / PR',
+        presetAdo: 'Azure DevOps WorkItem',
+        slugPlaceholder: '路径别名（如 github-issues 或 ado-wi）',
+        namePlaceholder: '展示名称（如 GitHub Issue 助手）',
         authLabel: '鉴权方式',
-        authHmac: 'HMAC-SHA256 (X-Hub-Signature-256)',
+        authHmac: 'HMAC-SHA256 (GitHub / X-Hub-Signature-256)',
         authBearer: 'Bearer Token 密钥',
+        authBasic: 'HTTP Basic Auth（Azure DevOps 原生方式）',
         authBoth: 'HMAC-SHA256 或 Bearer 任一通过',
         authOpen: '无校验（仅限内网调试）',
+        authUsernamePlaceholder: 'Basic Auth 用户名（如 ado-hook，留空则仅校验密码）',
         sessionLabel: '会话策略',
         sessionNew: '每次触发创建独立新会话',
         sessionPinned: '固定投递到指定会话',
+        sessionByKey: '按 Payload / 路由关联键复用上下文',
         pinnedSessionPlaceholder: '目标会话 ID（可选）',
-        promptPlaceholder: '唤醒提示词模板（支持 {{payload_path}}、{{payload.event}}、{{payload_preview}}）',
+        sessionKeyPlaceholder: '会话关联键模板（如 gh:{{payload.repository.full_name}}#{{payload.issue.number}}）',
+        missingKeyNew: '未提取到 Key 时：开临时新会话',
+        missingKeyIgnore: '未提取到 Key 时：忽略（如 ping 心跳）',
+        queueCoalesce: '同 Key 排队策略：忙碌期合并成一条处理',
+        queueFifo: '同 Key 排队策略：严格逐条 FIFO 依次处理',
+        eventTypesPlaceholder: '允许的事件类型（逗号分隔，留空不限，如 issues.opened, workitem.updated）',
+        filterRulesPlaceholder: '消息过滤条件（每行一条，如 payload.sender.type != Bot）',
+        extractFieldsPlaceholder: '精简提取关键字段（每行 格式: 字段名 = 路径，避免喂给模型全量 JSON）',
+        promptPlaceholder: '可选自定义提示词模板（默认自动使用精简提取卡片 + 原始报文路径 {{payload_path}}）',
         callbackPlaceholder: '可选结果回调 URL（https://...）',
         rulesTitle: '已配置的触发规则',
         rulesEmpty: '暂无 Webhook 规则，点击上方“+ 新建 Webhook”或直接对话让 AI 创建。',
@@ -146,6 +603,7 @@ window.__ModuleLoader__.load({
         disabled: '已停用',
         enable: '启用',
         disable: '停用',
+        editRule: '编辑',
         testFire: '测试触发',
         rotateSecret: '轮换密钥',
         showSecret: '显示密钥',
@@ -153,22 +611,31 @@ window.__ModuleLoader__.load({
         copyEndpoint: '复制地址',
         copyCurl: '复制 curl',
         deleteRule: '删除',
+        sessionsTitle: '已绑定的实体上下文会话',
+        sessionsEmpty: '暂未绑定 Issue / WorkItem 持续会话（启用按 Key 关联后会自动记录）。',
+        sessionHits: '累计 {count} 次事件',
+        unbindSession: '解绑重置',
         deliveriesTitle: '最近投递记录',
         deliveriesEmpty: '暂未收到 Webhook 投递请求。',
         replay: '重放一次',
-        payloadFile: '报文文件',
+        payloadFile: '原始报文',
         sessionId: '关联会话',
+        correlationKey: '实体 Key',
+        mergedInto: '已合并至',
+        extractedPreview: '提取字段摘要',
         replyPreview: 'AI 回复摘要',
         toastSaved: 'Webhook 规则已保存',
         toastDeleted: 'Webhook 规则已删除',
         toastRotated: '签名密钥已轮换',
         toastReplayed: '已重新投递至 AI 会话',
         toastTestFired: '已发送测试 Webhook',
+        toastSessionUnbound: '已重置该实体会话绑定，下次事件将开启全新上下文',
         toastCopied: '已复制到剪贴板',
         toastError: '操作失败: {detail}',
         toolListTitle: '查看 Webhook 列表',
         toolCreateTitle: '配置 Webhook 触发器',
         toolDeliveriesTitle: '查看近期 Webhook 投递',
+        toolSessionsTitle: '管理 Webhook 关联会话',
         toolRunning: '执行中...',
         toolDone: '已完成',
         toolFailed: '失败',
@@ -214,16 +681,19 @@ window.__ModuleLoader__.load({
     .wh-badge-ok { background:rgba(16,185,129,.12); color:#059669; border-color:rgba(16,185,129,.3); }
     .wh-badge-warn { background:rgba(245,158,11,.12); color:#d97706; border-color:rgba(245,158,11,.35); }
     .wh-badge-err { background:rgba(239,68,68,.12); color:#dc2626; border-color:rgba(239,68,68,.35); }
+    .wh-badge-info { background:rgba(59,130,246,.12); color:#2563eb; border-color:rgba(59,130,246,.3); }
     .wh-badge-brand { background:rgba(236,72,153,.12); color:#db2777; border-color:rgba(236,72,153,.3); }
     .wh-mono { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; word-break:break-all; opacity:.9; }
     .wh-muted { color:var(--dsw-alias-label-secondary,#6b7280); font-size:13px; margin:0; }
-    .wh-form { display:flex; flex-direction:column; gap:10px; padding:12px; border-radius:10px; border:1px dashed var(--dsw-alias-border-l2,rgba(128,128,128,.3)); }
+    .wh-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; }
+    .wh-label { font-size:12px; font-weight:600; color:var(--dsw-alias-label-secondary,#6b7280); }
     .wh-input, .wh-select, .wh-textarea { width:100%; box-sizing:border-box; padding:8px 10px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.3)); background:var(--dsw-alias-bg-base,transparent); color:inherit; font-family:inherit; font-size:13px; }
     .wh-textarea { min-height:76px; resize:vertical; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12.5px; }
     .wh-btn { display:inline-flex; align-items:center; gap:5px; padding:6px 12px; border-radius:8px; border:1px solid var(--dsw-alias-border-l2,rgba(128,128,128,.3)); background:var(--dsw-alias-bg-layer-1,rgba(128,128,128,.06)); color:inherit; font-size:12.5px; font-weight:500; cursor:pointer; }
     .wh-btn:hover { border-color:#ec4899; }
     .wh-btn-sm { padding:4px 9px; font-size:12px; }
     .wh-btn-primary { background:#ec4899; border-color:#ec4899; color:#fff; }
+    .wh-btn-active { background:rgba(236,72,153,.14); border-color:#ec4899; color:#db2777; }
     .wh-btn-danger { color:#dc2626; border-color:rgba(239,68,68,.35); }
     .wh-pre { margin:0; padding:8px 10px; border-radius:8px; background:rgba(128,128,128,.08); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; white-space:pre-wrap; word-break:break-word; }
     .wh-toast { position:fixed; right:24px; bottom:24px; z-index:99; padding:10px 14px; border-radius:10px; font-size:13px; font-weight:500; color:#fff; background:#111827; box-shadow:0 8px 24px rgba(0,0,0,.22); }
@@ -297,7 +767,9 @@ window.__ModuleLoader__.load({
           ? 'toolCreateTitle'
           : name === 'webhook_recent_deliveries'
             ? 'toolDeliveriesTitle'
-            : 'toolListTitle'
+            : name === 'webhook_sessions'
+              ? 'toolSessionsTitle'
+              : 'toolListTitle'
 
         return h(
           'div',
@@ -322,12 +794,15 @@ window.__ModuleLoader__.load({
     const WH_RULE_ROTATE_API = 'api/webhook-triggers.rule-rotate-secret'
     const WH_REPLAY_API = 'api/webhook-triggers.replay'
     const WH_TEST_FIRE_API = 'api/webhook-triggers.test-fire'
+    const WH_SESSION_UNBIND_API = 'api/webhook-triggers.session-unbind'
 
     const EMPTY_STATE = {
       webhooks_base_url: '',
       listener_port: 4095,
       rules: [],
       deliveries: [],
+      sessions: [],
+      queue_metrics: { running: 0, active_keys: 0, queued: 0 },
       updated_at: null,
     }
 
@@ -377,6 +852,10 @@ window.__ModuleLoader__.load({
           ...next,
           rules: Array.isArray(next.rules) ? next.rules : [],
           deliveries: Array.isArray(next.deliveries) ? next.deliveries : [],
+          sessions: Array.isArray(next.sessions) ? next.sessions : [],
+          queue_metrics: next.queue_metrics && typeof next.queue_metrics === 'object'
+            ? next.queue_metrics
+            : EMPTY_STATE.queue_metrics,
         }
       }
 
@@ -415,7 +894,10 @@ window.__ModuleLoader__.load({
         deleteRule({ id, slug }) { return mutate(WH_RULE_DELETE_API, { id, slug }, 'toastDeleted') },
         rotateSecret({ id, slug }) { return mutate(WH_RULE_ROTATE_API, { id, slug }, 'toastRotated') },
         replayDelivery(deliveryId) { return mutate(WH_REPLAY_API, { deliveryId }, 'toastReplayed') },
-        testFire({ id, slug, payload }) { return mutate(WH_TEST_FIRE_API, { id, slug, payload }, 'toastTestFired') },
+        testFire({ id, slug, payload, headers }) { return mutate(WH_TEST_FIRE_API, { id, slug, payload, headers }, 'toastTestFired') },
+        unbindSession({ key, ruleId, correlationKey, sessionId }) {
+          return mutate(WH_SESSION_UNBIND_API, { key, ruleId, correlationKey, sessionId }, 'toastSessionUnbound')
+        },
         dispose() {
           disposed = true
           if (toastTimer) clearTimeout(toastTimer)
@@ -425,6 +907,27 @@ window.__ModuleLoader__.load({
     }
 
     // --- client/page.js ---
+    function buildCurlSample(rule) {
+      const payload = rule.provider === 'github'
+        ? '{"action":"opened","repository":{"full_name":"demo/repo"},"issue":{"number":42,"title":"Demo Issue"},"sender":{"login":"octocat","type":"User"}}'
+        : rule.provider === 'azure_devops'
+          ? '{"id":"evt-1","eventType":"workitem.updated","resource":{"workItemId":1042,"fields":{"System.State":{"oldValue":"New","newValue":"Active"}},"revision":{"id":1042,"fields":{"System.TeamProject":"Demo","System.Title":"Fix bug","System.State":"Active"}}}}'
+          : '{"event":"ping","source":"curl"}'
+
+      if (rule.auth_mode === 'basic') {
+        const user = rule.auth_username || 'ado-hook'
+        return `curl -X POST "${rule.endpoint_url}" -u "${user}:${rule.secret}" -H "Content-Type: application/json" -d '${payload}'`
+      }
+      if (rule.auth_mode === 'bearer') {
+        return `curl -X POST "${rule.endpoint_url}" -H "Content-Type: application/json" -H "Authorization: Bearer ${rule.secret}" -d '${payload}'`
+      }
+      if (rule.auth_mode === 'open') {
+        return `curl -X POST "${rule.endpoint_url}" -H "Content-Type: application/json" -d '${payload}'`
+      }
+      const ghHeader = rule.provider === 'github' ? ' -H "X-GitHub-Event: issues" -H "X-GitHub-Delivery: evt-1"' : ''
+      return `BODY='${payload}'; SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "${rule.secret}" -r | awk '{print $1}'); curl -X POST "${rule.endpoint_url}" -H "Content-Type: application/json"${ghHeader} -H "X-Hub-Signature-256: sha256=$SIG" -d "$BODY"`
+    }
+
     function createWebhookPage({ React, controller, getLocale, subscribeLocale }) {
       const h = React.createElement
 
@@ -432,11 +935,20 @@ window.__ModuleLoader__.load({
         const [snap, setSnap] = React.useState(() => controller.getSnapshot())
         const [localeTick, setLocaleTick] = React.useState(0)
         const [showForm, setShowForm] = React.useState(false)
+        const [editingId, setEditingId] = React.useState('')
         const [slug, setSlug] = React.useState('')
         const [name, setName] = React.useState('')
+        const [provider, setProvider] = React.useState('generic')
         const [authMode, setAuthMode] = React.useState('hmac_sha256')
+        const [authUsername, setAuthUsername] = React.useState('')
         const [sessionMode, setSessionMode] = React.useState('new')
         const [pinnedSessionId, setPinnedSessionId] = React.useState('')
+        const [sessionKeyTemplate, setSessionKeyTemplate] = React.useState('')
+        const [onMissingKey, setOnMissingKey] = React.useState('new')
+        const [queueMode, setQueueMode] = React.useState('coalesce')
+        const [eventTypes, setEventTypes] = React.useState('')
+        const [filterRulesText, setFilterRulesText] = React.useState('')
+        const [extractFieldsText, setExtractFieldsText] = React.useState('')
         const [promptTemplate, setPromptTemplate] = React.useState('')
         const [callbackUrl, setCallbackUrl] = React.useState('')
         const [revealedIds, setRevealedIds] = React.useState(() => new Set())
@@ -453,6 +965,61 @@ window.__ModuleLoader__.load({
         void localeTick
         const t = createTranslator(typeof getLocale === 'function' ? getLocale() : 'en')
         const { state, loading, busy, toast } = snap
+        const sessions = Array.isArray(state.sessions) ? state.sessions : []
+        const queueMetrics = state.queue_metrics || { running: 0, queued: 0 }
+
+        function applyPreset(presetId) {
+          const p = WEBHOOK_PRESETS[presetId] || WEBHOOK_PRESETS.generic
+          setProvider(p.provider)
+          setAuthMode(p.auth_mode)
+          setAuthUsername(p.auth_username || '')
+          setSessionMode(p.session_mode)
+          setSessionKeyTemplate(p.session_key_template || '')
+          setOnMissingKey(p.on_missing_key || 'new')
+          setQueueMode(p.queue_mode || 'coalesce')
+          setEventTypes(p.event_types || '')
+          setFilterRulesText(formatFilterRulesText(p.filter_rules))
+          setExtractFieldsText(formatExtractFieldsText(p.extract_fields))
+          if (!editingId && !slug.trim()) {
+            if (presetId === 'github') {
+              setSlug('github-issues')
+              setName('GitHub Issue / PR')
+            } else if (presetId === 'azure_devops') {
+              setSlug('ado-workitems')
+              setName('Azure DevOps WorkItems')
+            }
+          }
+        }
+
+        function resetForm() {
+          setEditingId('')
+          setSlug('')
+          setName('')
+          applyPreset('generic')
+          setPinnedSessionId('')
+          setPromptTemplate('')
+          setCallbackUrl('')
+        }
+
+        function startEditRule(rule) {
+          setEditingId(rule.id || '')
+          setSlug(rule.slug || '')
+          setName(rule.name || '')
+          setProvider(rule.provider || 'generic')
+          setAuthMode(rule.auth_mode || 'hmac_sha256')
+          setAuthUsername(rule.auth_username || '')
+          setSessionMode(rule.session_mode || 'new')
+          setPinnedSessionId(rule.pinned_session_id || '')
+          setSessionKeyTemplate(rule.session_key_template || '')
+          setOnMissingKey(rule.on_missing_key || 'new')
+          setQueueMode(rule.queue_mode || 'coalesce')
+          setEventTypes(rule.event_types || '')
+          setFilterRulesText(formatFilterRulesText(rule.filter_rules))
+          setExtractFieldsText(formatExtractFieldsText(rule.extract_fields))
+          setPromptTemplate(rule.prompt_template || '')
+          setCallbackUrl(rule.callback_url || '')
+          setShowForm(true)
+        }
 
         async function copyText(text) {
           try {
@@ -470,35 +1037,31 @@ window.__ModuleLoader__.load({
           })
         }
 
-        async function handleCreate(e) {
+        async function handleSave(e) {
           e.preventDefault()
           if (!slug.trim()) return
           const res = await controller.saveRule({
+            ...(editingId ? { id: editingId } : {}),
             slug: slug.trim().toLowerCase(),
             name: name.trim() || slug.trim(),
+            provider,
             auth_mode: authMode,
+            auth_username: authUsername.trim(),
             session_mode: sessionMode,
             pinned_session_id: pinnedSessionId.trim(),
+            session_key_template: sessionKeyTemplate.trim(),
+            on_missing_key: onMissingKey,
+            queue_mode: queueMode,
+            event_types: eventTypes.trim(),
+            filter_rules: filterRulesText,
+            extract_fields: extractFieldsText,
             prompt_template: promptTemplate,
             callback_url: callbackUrl.trim(),
           })
           if (res.ok) {
-            setSlug('')
-            setName('')
-            setPromptTemplate('')
-            setCallbackUrl('')
+            resetForm()
             setShowForm(false)
           }
-        }
-
-        function buildCurlSample(rule) {
-          if (rule.auth_mode === 'bearer') {
-            return `curl -X POST "${rule.endpoint_url}" -H "Content-Type: application/json" -H "Authorization: Bearer ${rule.secret}" -d '{"event":"ping","source":"curl"}'`
-          }
-          if (rule.auth_mode === 'open') {
-            return `curl -X POST "${rule.endpoint_url}" -H "Content-Type: application/json" -d '{"event":"ping"}'`
-          }
-          return `BODY='{"event":"ping"}'; SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "${rule.secret}" -r | awk '{print $1}'); curl -X POST "${rule.endpoint_url}" -H "Content-Type: application/json" -H "X-Webhook-Signature: sha256=$SIG" -d "$BODY"`
         }
 
         return h(
@@ -526,6 +1089,7 @@ window.__ModuleLoader__.load({
                       { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px' } },
                       h('h1', { className: 'wh-title' }, t('title')),
                       h('span', { className: 'wh-badge wh-badge-brand' }, t('listenerBadge', { port: state.listener_port || 4095 })),
+                      h('span', { className: 'wh-badge' }, t('queueBadge', { running: queueMetrics.running || 0, queued: queueMetrics.queued || 0 })),
                     ),
                     h('p', { className: 'wh-subtitle' }, t('subtitle')),
                   ),
@@ -540,7 +1104,19 @@ window.__ModuleLoader__.load({
                   ),
                   h(
                     'button',
-                    { type: 'button', className: 'wh-btn wh-btn-primary', onClick: () => setShowForm((v) => !v) },
+                    {
+                      type: 'button',
+                      className: 'wh-btn wh-btn-primary',
+                      onClick: () => {
+                        if (showForm) {
+                          resetForm()
+                          setShowForm(false)
+                        } else {
+                          resetForm()
+                          setShowForm(true)
+                        }
+                      },
+                    },
                     showForm ? t('cancel') : t('newRuleBtn'),
                   ),
                 ),
@@ -549,16 +1125,38 @@ window.__ModuleLoader__.load({
               showForm
                 ? h(
                     'form',
-                    { className: 'wh-card', onSubmit: handleCreate },
+                    { className: 'wh-card', onSubmit: handleSave },
                     h(
                       'div',
-                      { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(210px,1fr))', gap: '10px' } },
+                      { className: 'wh-actions' },
+                      h('span', { className: 'wh-label' }, `${t('presetLabel')}:`),
+                      [
+                        ['generic', t('presetGeneric')],
+                        ['github', t('presetGithub')],
+                        ['azure_devops', t('presetAdo')],
+                      ].map(([pid, label]) =>
+                        h(
+                          'button',
+                          {
+                            key: pid,
+                            type: 'button',
+                            className: `wh-btn wh-btn-sm ${provider === pid ? 'wh-btn-active' : ''}`,
+                            onClick: () => applyPreset(pid),
+                          },
+                          label,
+                        ),
+                      ),
+                    ),
+                    h(
+                      'div',
+                      { className: 'wh-grid' },
                       h('input', { className: 'wh-input', placeholder: t('slugPlaceholder'), value: slug, onChange: (e) => setSlug(e.target.value), required: true }),
                       h('input', { className: 'wh-input', placeholder: t('namePlaceholder'), value: name, onChange: (e) => setName(e.target.value) }),
                       h(
                         'select',
                         { className: 'wh-select', value: authMode, onChange: (e) => setAuthMode(e.target.value) },
                         h('option', { value: 'hmac_sha256' }, t('authHmac')),
+                        h('option', { value: 'basic' }, t('authBasic')),
                         h('option', { value: 'bearer' }, t('authBearer')),
                         h('option', { value: 'both' }, t('authBoth')),
                         h('option', { value: 'open' }, t('authOpen')),
@@ -567,18 +1165,48 @@ window.__ModuleLoader__.load({
                         'select',
                         { className: 'wh-select', value: sessionMode, onChange: (e) => setSessionMode(e.target.value) },
                         h('option', { value: 'new' }, t('sessionNew')),
+                        h('option', { value: 'by_key' }, t('sessionByKey')),
                         h('option', { value: 'pinned' }, t('sessionPinned')),
                       ),
                     ),
+                    authMode === 'basic'
+                      ? h('input', { className: 'wh-input', placeholder: t('authUsernamePlaceholder'), value: authUsername, onChange: (e) => setAuthUsername(e.target.value) })
+                      : null,
                     sessionMode === 'pinned'
                       ? h('input', { className: 'wh-input', placeholder: t('pinnedSessionPlaceholder'), value: pinnedSessionId, onChange: (e) => setPinnedSessionId(e.target.value) })
                       : null,
+                    sessionMode === 'by_key'
+                      ? h(
+                          'div',
+                          { className: 'wh-grid' },
+                          h('input', { className: 'wh-input', placeholder: t('sessionKeyPlaceholder'), value: sessionKeyTemplate, onChange: (e) => setSessionKeyTemplate(e.target.value) }),
+                          h(
+                            'select',
+                            { className: 'wh-select', value: onMissingKey, onChange: (e) => setOnMissingKey(e.target.value) },
+                            h('option', { value: 'new' }, t('missingKeyNew')),
+                            h('option', { value: 'ignore' }, t('missingKeyIgnore')),
+                          ),
+                        )
+                      : null,
+                    h(
+                      'div',
+                      { className: 'wh-grid' },
+                      h(
+                        'select',
+                        { className: 'wh-select', value: queueMode, onChange: (e) => setQueueMode(e.target.value) },
+                        h('option', { value: 'coalesce' }, t('queueCoalesce')),
+                        h('option', { value: 'fifo' }, t('queueFifo')),
+                      ),
+                      h('input', { className: 'wh-input', placeholder: t('eventTypesPlaceholder'), value: eventTypes, onChange: (e) => setEventTypes(e.target.value) }),
+                    ),
+                    h('textarea', { className: 'wh-textarea', placeholder: t('filterRulesPlaceholder'), value: filterRulesText, onChange: (e) => setFilterRulesText(e.target.value) }),
+                    h('textarea', { className: 'wh-textarea', placeholder: t('extractFieldsPlaceholder'), value: extractFieldsText, onChange: (e) => setExtractFieldsText(e.target.value) }),
                     h('textarea', { className: 'wh-textarea', placeholder: t('promptPlaceholder'), value: promptTemplate, onChange: (e) => setPromptTemplate(e.target.value) }),
                     h('input', { className: 'wh-input', placeholder: t('callbackPlaceholder'), value: callbackUrl, onChange: (e) => setCallbackUrl(e.target.value) }),
                     h(
                       'div',
                       { className: 'wh-actions' },
-                      h('button', { type: 'submit', className: 'wh-btn wh-btn-primary', disabled: busy }, t('saveRule')),
+                      h('button', { type: 'submit', className: 'wh-btn wh-btn-primary', disabled: busy }, editingId ? t('updateRule') : t('saveRule')),
                     ),
                   )
                 : null,
@@ -609,11 +1237,14 @@ window.__ModuleLoader__.load({
                               { className: 'wh-actions' },
                               h('strong', null, rule.name || rule.slug),
                               h('span', { className: `wh-badge ${rule.enabled ? 'wh-badge-ok' : 'wh-badge-warn'}` }, rule.enabled ? t('enabled') : t('disabled')),
+                              h('span', { className: 'wh-badge wh-badge-info' }, rule.provider || 'generic'),
                               h('span', { className: 'wh-badge' }, rule.auth_mode),
+                              h('span', { className: 'wh-badge' }, `${rule.session_mode || 'new'}/${rule.queue_mode || 'coalesce'}`),
                             ),
                             h(
                               'div',
                               { className: 'wh-actions' },
+                              h('button', { type: 'button', className: 'wh-btn wh-btn-sm', onClick: () => startEditRule(rule) }, t('editRule')),
                               h('button', { type: 'button', className: 'wh-btn wh-btn-sm', onClick: () => void copyText(rule.endpoint_url) }, t('copyEndpoint')),
                               h('button', { type: 'button', className: 'wh-btn wh-btn-sm', onClick: () => void copyText(buildCurlSample(rule)) }, t('copyCurl')),
                               h('button', { type: 'button', className: 'wh-btn wh-btn-sm wh-btn-primary', disabled: busy, onClick: () => void controller.testFire({ id: rule.id, slug: rule.slug }) }, t('testFire')),
@@ -623,16 +1254,60 @@ window.__ModuleLoader__.load({
                             ),
                           ),
                           h('div', { className: 'wh-mono' }, rule.endpoint_url),
+                          rule.session_key_template ? h('div', { className: 'wh-mono' }, `${t('correlationKey')}: ${rule.session_key_template}`) : null,
+                          rule.event_types ? h('div', { className: 'wh-mono' }, `Events: ${rule.event_types}`) : null,
                           rule.auth_mode !== 'open'
                             ? h(
                                 'div',
                                 { className: 'wh-actions' },
+                                rule.auth_mode === 'basic' && rule.auth_username
+                                  ? h('span', { className: 'wh-mono' }, `user=${rule.auth_username}`)
+                                  : null,
                                 h('span', { className: 'wh-mono' }, isRevealed ? rule.secret : `whsec_••••${String(rule.secret || '').slice(-4)}`),
                                 h('button', { type: 'button', className: 'wh-btn wh-btn-sm', onClick: () => toggleReveal(rule.id) }, isRevealed ? t('hideSecret') : t('showSecret')),
                               )
                             : null,
                         )
                       }),
+                    ),
+              ),
+
+              h(
+                'div',
+                { className: 'wh-card' },
+                h(
+                  'div',
+                  { className: 'wh-card-head' },
+                  h('span', { className: 'wh-card-title' }, `${t('sessionsTitle')} (${sessions.length})`),
+                ),
+                sessions.length === 0
+                  ? h('p', { className: 'wh-muted' }, t('sessionsEmpty'))
+                  : h(
+                      'div',
+                      { className: 'wh-list' },
+                      sessions.map((sess) =>
+                        h(
+                          'div',
+                          { key: sess.key, className: 'wh-item' },
+                          h(
+                            'div',
+                            { className: 'wh-row' },
+                            h(
+                              'div',
+                              { className: 'wh-actions' },
+                              h('strong', null, sess.correlation_key),
+                              h('span', { className: 'wh-badge wh-badge-info' }, t('sessionHits', { count: sess.hit_count || 1 })),
+                              h('span', { className: 'wh-muted', style: { fontSize: '12px' } }, sess.last_delivery_at),
+                            ),
+                            h(
+                              'button',
+                              { type: 'button', className: 'wh-btn wh-btn-sm wh-btn-danger', disabled: busy, onClick: () => void controller.unbindSession({ key: sess.key }) },
+                              t('unbindSession'),
+                            ),
+                          ),
+                          h('div', { className: 'wh-mono' }, `${t('sessionId')}: ${sess.session_id}`),
+                        ),
+                      ),
                     ),
               ),
 
@@ -650,11 +1325,13 @@ window.__ModuleLoader__.load({
                       'div',
                       { className: 'wh-list' },
                       state.deliveries.map((del) => {
-                        const cls = del.status === 'completed'
+                        const cls = del.status === 'completed' || del.status === 'merged'
                           ? 'wh-badge-ok'
                           : del.status === 'failed'
                             ? 'wh-badge-err'
-                            : 'wh-badge-warn'
+                            : del.status === 'ignored'
+                              ? 'wh-badge'
+                              : 'wh-badge-warn'
                         return h(
                           'div',
                           { key: del.id, className: 'wh-item' },
@@ -666,17 +1343,23 @@ window.__ModuleLoader__.load({
                               { className: 'wh-actions' },
                               h('span', { className: 'wh-mono' }, del.id),
                               h('strong', null, `/hooks/${del.rule_slug}`),
+                              del.event_name ? h('span', { className: 'wh-badge wh-badge-info' }, del.event_name) : null,
                               h('span', { className: `wh-badge ${cls}` }, del.status),
                               h('span', { className: 'wh-muted', style: { fontSize: '12px' } }, del.received_at),
                             ),
-                            h(
-                              'button',
-                              { type: 'button', className: 'wh-btn wh-btn-sm', disabled: busy, onClick: () => void controller.replayDelivery(del.id) },
-                              t('replay'),
-                            ),
+                            del.payload_path
+                              ? h(
+                                  'button',
+                                  { type: 'button', className: 'wh-btn wh-btn-sm', disabled: busy, onClick: () => void controller.replayDelivery(del.id) },
+                                  t('replay'),
+                                )
+                              : null,
                           ),
+                          del.correlation_key ? h('div', { className: 'wh-mono' }, `${t('correlationKey')}: ${del.correlation_key}`) : null,
+                          del.merged_into ? h('div', { className: 'wh-mono' }, `${t('mergedInto')}: ${del.merged_into}`) : null,
                           del.session_id ? h('div', { className: 'wh-mono' }, `${t('sessionId')}: ${del.session_id}`) : null,
                           del.payload_path ? h('div', { className: 'wh-mono' }, `${t('payloadFile')}: ${del.payload_path}`) : null,
+                          del.extracted_summary ? h('pre', { className: 'wh-pre' }, `${t('extractedPreview')}:\n${del.extracted_summary}`) : null,
                           del.reply_preview ? h('pre', { className: 'wh-pre' }, `${t('replyPreview')}:\n${del.reply_preview}`) : null,
                           del.error ? h('pre', { className: 'wh-pre', style: { color: '#dc2626' } }, del.error) : null,
                         )

@@ -189,13 +189,21 @@ if [ ! -f /home/workspace/.dsh/profiles/web/package.json ]; then
     dsh --profile web --help >/dev/null
 fi
 
-# Always ensure the 6 built-in workbench plugins are installed
+# Always ensure the 6 built-in workbench plugins are installed and synced across image upgrades
 marker_file="/home/workspace/.dsh/.auto_installed_plugins"
+sync_stamp_file="/home/workspace/.dsh/.plugins_sync_stamp"
+image_stamp_file="/opt/dsh-plugins/.sync-stamp"
 touch "${marker_file}"
 chown "${WORKSPACE_USER}:${WORKSPACE_USER}" "${marker_file}"
 
+image_stamp=""
+current_stamp=""
+[ -r "${image_stamp_file}" ] && image_stamp="$(cat "${image_stamp_file}" 2>/dev/null || true)"
+[ -r "${sync_stamp_file}" ] && current_stamp="$(cat "${sync_stamp_file}" 2>/dev/null || true)"
+
 for plugin_dir in custom-theme file-manager sandbox-memory app-gateway webhook-triggers self-evolve; do
   spec="@dsh-dock/${plugin_dir}"
+  target_dir="/home/workspace/.dsh/profiles/web/node_modules/@dsh-dock/${plugin_dir}"
   if ! grep -Fxq "${spec}" "${marker_file}" 2>/dev/null && [ -f "/opt/dsh-plugins/${plugin_dir}/package.json" ]; then
     log "installing built-in plugin: ${spec}"
     if runuser -u "${WORKSPACE_USER}" -- env HOME=/home/workspace DSH_HOME=/home/workspace/.dsh \
@@ -205,8 +213,17 @@ for plugin_dir in custom-theme file-manager sandbox-memory app-gateway webhook-t
     else
       log "WARN: failed to install built-in plugin ${spec}; continuing"
     fi
+  elif [ -n "${image_stamp}" ] && [ "${image_stamp}" != "${current_stamp}" ] && [ -d "${target_dir}" ] && [ -f "/opt/dsh-plugins/${plugin_dir}/package.json" ]; then
+    log "syncing upgraded built-in plugin: ${spec}"
+    rsync -a --delete --exclude=node_modules "/opt/dsh-plugins/${plugin_dir}/" "${target_dir}/"
+    chown -R "${WORKSPACE_USER}:${WORKSPACE_USER}" "${target_dir}"
   fi
 done
+
+if [ -n "${image_stamp}" ] && [ "${image_stamp}" != "${current_stamp}" ]; then
+  printf '%s\n' "${image_stamp}" >"${sync_stamp_file}"
+  chown "${WORKSPACE_USER}:${WORKSPACE_USER}" "${sync_stamp_file}"
+fi
 
 /usr/local/bin/render-caddyfile.sh /etc/caddy/Caddyfile
 /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null

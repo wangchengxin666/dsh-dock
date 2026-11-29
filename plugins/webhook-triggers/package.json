@@ -1,7 +1,7 @@
 {
   "name": "@dsh-dock/webhook-triggers",
-  "version": "0.1.0",
-  "description": "Inbound HTTP Webhook Triggers (/hooks/<slug>) with constant-time HMAC-SHA256 & Bearer verification, delivery logs, replay, and async DSH session wakeup.",
+  "version": "0.2.0",
+  "description": "Extensible inbound HTTP Webhooks (/hooks/<slug>) with GitHub HMAC-SHA256 & Azure DevOps Basic Auth, noise filtering, field extraction, persistent entity session correlation, and coalescing queues.",
   "type": "module",
   "main": "./index.js",
   "files": [

@@ -183,6 +183,7 @@ RUN set -eux; \
 COPY sandbox/rootfs/ /
 COPY plugins/ /opt/dsh-plugins/
 RUN rm -rf /opt/dsh-plugins/*/.test /opt/dsh-plugins/*/node_modules /opt/dsh-plugins/*/.gitignore /opt/dsh-plugins/icons \
+ && find /opt/dsh-plugins -type f ! -name '.sync-stamp' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | awk '{print $1}' > /opt/dsh-plugins/.sync-stamp \
  && chmod -R a+rX /opt/dsh-plugins \
  && sed -i 's/\r$//' \
       /usr/local/bin/dsh-web \
@@ -219,7 +220,8 @@ RUN mkdir -p /home/workspace/.config/pnpm \
       HOME=/home/workspace DSH_HOME=/home/workspace/.dsh \
         dsh plugin --profile web add "file:/opt/dsh-plugins/${plugin_dir}"; \
       printf '@dsh-dock/%s\n' "${plugin_dir}" >> "${marker}"; \
-    done
+    done \
+ && cp -f /opt/dsh-plugins/.sync-stamp /home/workspace/.dsh/.plugins_sync_stamp
 USER root
 
 # Build-time guard: none, basic, and forward_auth Caddyfiles must all parse cleanly.
